@@ -149,22 +149,32 @@ export class NvidiaNimProvider implements AIProvider {
     const client = this.getClient();
     const start = Date.now();
     let lastError: unknown;
+    let stripOptionalParams = false;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
-        const useJsonFormat = params.preferJson && attempt === 0;
-        const response = await client.chat.completions.create({
+        const useOptional = !stripOptionalParams;
+        const payload = {
           model: this.model,
           messages: [
-            { role: "system", content: params.system },
-            { role: "user", content: params.user },
+            { role: "system" as const, content: params.system },
+            { role: "user" as const, content: params.user },
           ],
           temperature: params.temperature ?? 0.15,
-          max_tokens: params.maxTokens ?? 1800,
-          ...(useJsonFormat
+          max_tokens: params.maxTokens ?? 4096,
+          ...(useOptional && params.preferJson
             ? { response_format: { type: "json_object" as const } }
             : {}),
-        });
+          ...(useOptional
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {}),
+        };
+
+        const response = await client.chat.completions.create(
+          payload as Parameters<typeof client.chat.completions.create>[0] & {
+            stream?: false;
+          }
+        );
 
         const content = response.choices[0]?.message?.content ?? "";
         const usage = response.usage;
@@ -181,10 +191,13 @@ export class NvidiaNimProvider implements AIProvider {
           typeof err === "object" && err !== null && "status" in err
             ? Number((err as { status?: unknown }).status)
             : undefined;
-        // If response_format json_object isn't supported by endpoint (400/422), retry without it
-        const unsupportedJson = status === 400 || status === 422;
+        // If response_format or chat_template_kwargs isn't supported (400/422), strip them on retry
+        const unsupportedOptional = status === 400 || status === 422;
+        if (unsupportedOptional) {
+          stripOptionalParams = true;
+        }
         const retryable =
-          unsupportedJson ||
+          unsupportedOptional ||
           status === 429 ||
           (status !== undefined && status >= 500) ||
           status === undefined;
@@ -437,13 +450,19 @@ export class NvidiaNimProvider implements AIProvider {
 
     const start = Date.now();
     if (input.onToken) {
-      const stream = await client.chat.completions.create({
+      const streamPayload = {
         model: this.model,
         messages,
         temperature: 0.2,
-        max_tokens: 1400,
-        stream: true,
-      });
+        max_tokens: 2048,
+        stream: true as const,
+        chat_template_kwargs: { enable_thinking: false },
+      };
+      const stream = await client.chat.completions.create(
+        streamPayload as Parameters<typeof client.chat.completions.create>[0] & {
+          stream: true;
+        }
+      );
 
       let full = "";
       let insideThink = false;
@@ -489,12 +508,18 @@ export class NvidiaNimProvider implements AIProvider {
       };
     }
 
-    const res = await client.chat.completions.create({
+    const nonStreamPayload = {
       model: this.model,
       messages,
       temperature: 0.2,
-      max_tokens: 1400,
-    });
+      max_tokens: 2048,
+      chat_template_kwargs: { enable_thinking: false },
+    };
+    const res = await client.chat.completions.create(
+      nonStreamPayload as Parameters<typeof client.chat.completions.create>[0] & {
+        stream?: false;
+      }
+    );
     const rawContent = res.choices[0]?.message?.content ?? "";
     const answer = stripReasoningTraces(rawContent);
     const citedThreadIds = input.contextEmails
