@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "incremental": false,
+    "jsx": "react-jsx"
+  },
+  "include": ["src/worker/**/*.ts", "src/lib/**/*.ts"],
+  "exclude": ["node_modules", "dist", "**/*.test.ts"]
+}
