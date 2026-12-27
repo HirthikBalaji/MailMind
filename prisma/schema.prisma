@@ -1,0 +1,383 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum GoogleConnectionStatus {
+  CONNECTED
+  EXPIRED
+  REVOKED
+  DISCONNECTED
+}
+
+enum EmailCategory {
+  PRIMARY
+  UPDATES
+  PROMOTIONS
+  SOCIAL
+  FORUMS
+  SPAM
+  SENT
+  OTHER
+}
+
+enum EmailProcessingStatus {
+  PENDING
+  FETCHING
+  NORMALIZING
+  ANALYZING
+  COMPLETED
+  FAILED
+  RETRY_SCHEDULED
+}
+
+enum PriorityLevel {
+  P0
+  P1
+  P2
+  P3
+  P4
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  WAITING
+  COMPLETED
+  SNOOZED
+}
+
+enum SyncJobStatus {
+  IDLE
+  DISCOVERING
+  FETCHING
+  ANALYZING
+  GENERATING_BRIEFING
+  COMPLETED
+  FAILED
+}
+
+enum FeedbackType {
+  MARK_IMPORTANT
+  PRIORITY_INCORRECT
+  DISMISS_SUGGESTION
+  CONFIRM_DEADLINE
+  REJECT_DEADLINE
+}
+
+model User {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  displayName String?
+  avatarUrl   String?
+  timezone    String   @default("UTC")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  sessions       UserSession[]
+  preferences    UserPreference?
+  googleAccounts GoogleAccount[]
+  threads        EmailThread[]
+  emails         Email[]
+  analyses       EmailAnalysis[]
+  actionItems    ActionItem[]
+  briefings      DailyBriefing[]
+  syncState      SyncState?
+  feedbacks      UserFeedback[]
+  chatMessages   AiChatMessage[]
+  auditLogs      AuditLog[]
+}
+
+model UserSession {
+  id         String   @id @default(cuid())
+  userId     String
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model UserPreference {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  recentWindowDays      Int      @default(30)
+  includeOlderUnread    Boolean  @default(true)
+  includePromotions     Boolean  @default(true)
+  includeUpdates        Boolean  @default(true)
+  includeSocial         Boolean  @default(true)
+  includeForums         Boolean  @default(true)
+  includeSpam           Boolean  @default(false)
+  excludeTrash          Boolean  @default(true)
+  analysisDetailLevel   String   @default("standard")
+  prioritySensitivity   String   @default("balanced")
+  briefingEnabled       Boolean  @default(true)
+  briefingTime          String   @default("08:00")
+  priorityWeights       Json     @default("{\"urgency\":20,\"deadline\":20,\"action\":20,\"sender\":10,\"consequences\":15,\"unanswered\":10,\"recency\":5}")
+  notifyDailyBriefing   Boolean  @default(true)
+  notifyDeadlines       Boolean  @default(true)
+  notifyHighPriority    Boolean  @default(true)
+  notifyFollowUps       Boolean  @default(true)
+  browserNotifications  Boolean  @default(false)
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model GoogleAccount {
+  id                    String                 @id @default(cuid())
+  userId                String
+  googleAccountId       String                 @unique
+  email                 String
+  encryptedAccessToken  String
+  encryptedRefreshToken String?
+  tokenExpiresAt        DateTime?
+  grantedScopes         String[]
+  status                GoogleConnectionStatus @default(CONNECTED)
+  connectedAt           DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
+
+model EmailThread {
+  id                   String        @id @default(cuid())
+  userId               String
+  gmailThreadId        String
+  subject              String
+  participants         Json          @default("[]")
+  latestMessageAt      DateTime
+  messageCount         Int           @default(1)
+  threadSummary        String?
+  latestStatus         String?
+  decisionsMade        Json          @default("[]")
+  unansweredQuestions  Json          @default("[]")
+  pendingResponseFrom  String        @default("none")
+  highestPriority      PriorityLevel @default(P4)
+  highestPriorityScore Int           @default(0)
+  hasUnread            Boolean       @default(false)
+  isDismissed          Boolean       @default(false)
+  threadAnalyzedAt     DateTime?
+  analysisVersion      String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emails      Email[]
+  analyses    EmailAnalysis[]
+  actionItems ActionItem[]
+
+  @@unique([userId, gmailThreadId])
+  @@index([userId, highestPriorityScore(sort: Desc), latestMessageAt(sort: Desc)])
+  @@index([userId, pendingResponseFrom, latestMessageAt(sort: Desc)])
+}
+
+model Email {
+  id               String                @id @default(cuid())
+  userId           String
+  threadId         String
+  gmailMessageId   String
+  gmailThreadId    String
+  senderName       String?
+  senderEmail      String
+  recipients       Json                  @default("[]")
+  cc               Json                  @default("[]")
+  subject          String
+  snippet          String
+  bodyText         String
+  sanitizedHtml    String?
+  receivedAt       DateTime
+  labels           String[]
+  category         EmailCategory         @default(PRIMARY)
+  isUnread         Boolean               @default(false)
+  isStarred        Boolean               @default(false)
+  isGmailImportant Boolean               @default(false)
+  isSentByUser     Boolean               @default(false)
+  hasAttachments   Boolean               @default(false)
+  attachments      Json                  @default("[]")
+  messageIdHeader  String?
+  inReplyToHeader  String?
+  referencesHeader String?
+  contentHash      String
+  processingStatus EmailProcessingStatus @default(PENDING)
+  processingError  String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  thread      EmailThread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  analysis    EmailAnalysis?
+  actionItems ActionItem[]
+
+  @@unique([userId, gmailMessageId])
+  @@index([userId, receivedAt(sort: Desc)])
+  @@index([userId, category, receivedAt(sort: Desc)])
+  @@index([userId, isUnread, receivedAt(sort: Desc)])
+  @@index([userId, processingStatus])
+  @@index([threadId, receivedAt(sort: Asc)])
+}
+
+model EmailAnalysis {
+  id                 String        @id @default(cuid())
+  userId             String
+  emailId            String        @unique
+  threadId           String
+  summary            String
+  priority           PriorityLevel
+  priorityScore      Int
+  scoreBreakdown     Json
+  classification     String
+  requiresAction     Boolean       @default(false)
+  requiresReply      Boolean       @default(false)
+  isInformational    Boolean       @default(false)
+  isPromotional      Boolean       @default(false)
+  isTransactional    Boolean       @default(false)
+  keyPoints          Json          @default("[]")
+  reasonForPriority  String
+  sentiment          String        @default("neutral")
+  deadline           DateTime?
+  deadlineLabel      String?
+  isDeadlineInferred Boolean       @default(false)
+  confidence         Float
+  modelId            String
+  analysisVersion    String
+  promptTokens       Int           @default(0)
+  completionTokens   Int           @default(0)
+  latencyMs          Int           @default(0)
+  analyzedAt         DateTime      @default(now())
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email     Email          @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  thread    EmailThread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  feedbacks UserFeedback[]
+
+  @@index([userId, priorityScore(sort: Desc)])
+  @@index([userId, deadline])
+  @@index([userId, requiresReply, analyzedAt(sort: Desc)])
+}
+
+model ActionItem {
+  id                  String        @id @default(cuid())
+  userId              String
+  sourceEmailId       String?
+  sourceThreadId      String?
+  title               String
+  description         String
+  suggestedNextAction String?
+  priority            PriorityLevel @default(P2)
+  dueDate             DateTime?
+  isDueDateInferred   Boolean       @default(false)
+  deadlineConfirmed   Boolean?
+  reminderAt          DateTime?
+  reminderNotifiedAt  DateTime?
+  snoozedUntil        DateTime?
+  status              TaskStatus    @default(TODO)
+  confidence          Float         @default(1.0)
+  notes               String?
+  isUserEdited        Boolean       @default(false)
+  isManual            Boolean       @default(false)
+  dedupeKey           String?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sourceEmail  Email?       @relation(fields: [sourceEmailId], references: [id], onDelete: SetNull)
+  sourceThread EmailThread? @relation(fields: [sourceThreadId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, status, dueDate])
+  @@index([userId, reminderAt])
+}
+
+model DailyBriefing {
+  id                      String   @id @default(cuid())
+  userId                  String
+  briefingDate            String
+  greeting                String
+  summary                 String
+  topPriorities           Json     @default("[]")
+  emailsRequiringResponse Json     @default("[]")
+  keyUpdates              Json     @default("[]")
+  upcomingDeadlines       Json     @default("[]")
+  pendingTasks            Json     @default("[]")
+  reviewLater             Json     @default("[]")
+  stats                   Json     @default("{}")
+  modelId                 String
+  generatedAt             DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, briefingDate])
+}
+
+model SyncState {
+  id                   String        @id @default(cuid())
+  userId               String        @unique
+  historyId            String?
+  watchExpiration      DateTime?
+  lastSuccessfulSync   DateTime?
+  lastSyncStartedAt    DateTime?
+  syncStatus           SyncJobStatus @default(IDLE)
+  discoveredCount      Int           @default(0)
+  fetchedCount         Int           @default(0)
+  analyzedCount        Int           @default(0)
+  failedCount          Int           @default(0)
+  tasksIdentifiedCount Int           @default(0)
+  errorMessage         String?
+  updatedAt            DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserFeedback {
+  id                String         @id @default(cuid())
+  userId            String
+  emailAnalysisId   String
+  feedbackType      FeedbackType
+  correctedPriority PriorityLevel?
+  note              String?
+  createdAt         DateTime       @default(now())
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailAnalysis EmailAnalysis @relation(fields: [emailAnalysisId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+}
+
+model AiChatMessage {
+  id             String   @id @default(cuid())
+  userId         String
+  conversationId String
+  role           String
+  content        String
+  citations      Json     @default("[]")
+  modelId        String?
+  latencyMs      Int?
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, conversationId, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  status    String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+}
